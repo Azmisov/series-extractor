@@ -1,11 +1,35 @@
+/**
+ * Module for extracting data series from JSON
+ *
+ * @remarks
+ * TODO:
+ * - parser should validate that a variable is not nested within itself
+ * - Could add feature to filter a dimension variable; e.g. $var in [whitelist of constants];
+ *   syntax might be $var=value; maybe would only support string values to start; for multiple
+ *   maybe use | as separator character? $var=a|b|c? Can be implemented completely inside
+ *   Token.fromBuilder method without affecting other parse logic I think. Maybe a simpler
+ *   alternative would be to not include those in the syntax, but in the config.yml instead:
+ *   series.filter: dict[str,list[str]]
+ * - map token -> series id + dimension index
+ */
+/** Controls values generated during extraction */
 export enum ExtractableFlags {
+	/** no special flags */
 	NONE = 0b0,
+	/** include {@link ExtractableStack} flags to indicate entering/exiting a nesting */
 	STACK = 0b1,
+	/** include anonymous dimension variables */
 	ANONYMOUS = 0b10,
 }
 
+/**
+ * Flags to indicate entering/exiting a dimension's nesting while extracting.
+ * Nesting from constant keys do not emit stack flags, only dimension variables.
+ */
 export enum ExtractableStack {
+	/** begin nesting on previously yielded {@link Value} */
 	PUSH = "PUSH",
+	/** close current nesting */
 	POP = "POP",
 }
 
@@ -16,23 +40,45 @@ export class SyntaxError extends Error {
 	}
 }
 
+/** A class which can extract values */
 export abstract class Extractable {
+	/**
+	 * Extracts series values from JSON
+	 *
+	 * @param json - json value to extract from
+	 * @param flags - also generate {@link ExtractableStack} flags to indicate entering/exiting a nesting
+	 * @yields extracted values
+	 */
 	public abstract extract(json: any, flags?: ExtractableFlags): Generator<Value | ExtractableStack>;
 	public equals(other: any): boolean {
 		throw new Error("Method 'equals' must be implemented by subclasses.");
 	}
 }
 
+/** Token type that can appear in a given context */
 export enum TokenType {
+	/** integer array index, automatically interpreted so inside [] array nesting */
 	IMPLICIT_INTEGER = 0b1,
+	/**
+	 * integer array index, explicitly interpreted via # prefix in shortcut syntax;
+	 * with current syntax definition, a key is never both implicit and explicit integer
+	 */
 	EXPLICIT_INTEGER = 0b10,
+	/** either implicit or explicit integer type */
 	INTEGER = 0b11,
+	/** string */
 	STRING = 0b100,
+	/** integer or string */
 	ANY_TYPE = 0b111,
+	/** token which is a dimension variable */
 	DIMENSION = 0b1000,
 }
 
-// Token class depends on Extractable and TokenType
+/**
+ * Token holds a key or value in the JSON structure. It can be an integer key for arrays, or
+ * string for objects. The token may be a dimension variable. Values are always dimension
+ * variables
+ */
 export class Token extends Extractable {
 	private static reUnescape = /\\(.)/g;
 	private static reprMap: { [key: number]: string } = {
@@ -42,7 +88,9 @@ export class Token extends Extractable {
 		[TokenType.DIMENSION]: "var"
 	};
 
-	public name: string | number | null; // Removed readonly as it can be modified in finalizeType
+	/** token identifier; integer for array index; None if its an anonymous dimension variable */
+	public name: string | number | null;
+	/** whether token is a dimension variable */
 	public flags: TokenType;
 
 	constructor(name: string | number | null, flags: TokenType) {
@@ -64,6 +112,8 @@ export class Token extends Extractable {
 			}
 		}
 
+		// flags must be a single type, except for the case where from_builder cannot yet resolve
+		// what the type might be; finalize_type resolves the type in that scenario
 		const types = this.flags & TokenType.ANY_TYPE;
 		if (!this.finalized) {
 			if (!(types === (TokenType.IMPLICIT_INTEGER | TokenType.STRING))) {
@@ -86,10 +136,12 @@ export class Token extends Extractable {
 		return `<${attrs.join('|')}>`;
 	}
 
+	/** Whether token is an anoyomous dimension variable */
 	public get anonymous(): boolean {
 		return this.name === null;
 	}
 
+	/** Convert name to integer */
 	private static _parseInteger(name: string | number | null, flags: TokenType): number | string | null {
 		if (!(flags & TokenType.DIMENSION)) {
 			if (typeof name === 'string') {
@@ -107,11 +159,18 @@ export class Token extends Extractable {
 		return name;
 	}
 
+	/**
+	 * Parse token from a string builder's contents
+	 *
+	 * @param flags - what kind of token we expect; if ANY_TYPE, and result is not
+	 * EXPLICIT_INTEGER, you'll need to call finalize_type later based on lookahead
+	 * context to set the token's type
+	 */
 	public static fromBuilder(builder: string[], flags: TokenType): Token {
 		if (![
-			TokenType.STRING,
-			TokenType.STRING | TokenType.EXPLICIT_INTEGER,
-			TokenType.ANY_TYPE
+			TokenType.STRING, // object key
+			TokenType.STRING | TokenType.EXPLICIT_INTEGER, // shortcut
+			TokenType.ANY_TYPE // array key or shortcut
 		].includes(flags)) {
 			throw new SyntaxError("invalid flags argument");
 		}
@@ -119,6 +178,7 @@ export class Token extends Extractable {
 		let name: string | number | null = null;
 		let currentFlags = flags;
 
+		// # prefix explicitly marks it as an integer token
 		if (builder[0] === '#') {
 			if (!(currentFlags & TokenType.EXPLICIT_INTEGER)) {
 				throw new SyntaxError("Explicit integer key shortcut not allowed here");
@@ -129,24 +189,30 @@ export class Token extends Extractable {
 			currentFlags &= ~TokenType.EXPLICIT_INTEGER;
 		}
 
+		// $ prefix indicates dimension variable
 		if (builder[0] === '$') {
 			currentFlags |= TokenType.DIMENSION;
 			builder = builder.slice(1);
 		}
 
+		// convert to string
 		if (builder.length > 0) {
 			name = builder.join('');
+			// remove escape backslashes
 			name = name.replace(Token.reUnescape, "$1");
+			// parse int if possible
 			if (currentFlags & TokenType.EXPLICIT_INTEGER) {
 				name = Token._parseInteger(name, currentFlags);
 			}
 		} else if (!(currentFlags & TokenType.DIMENSION)) {
+			// only occurs with "#" string
 			throw new SyntaxError("Expected integer key after #");
 		}
 
 		return new Token(name, currentFlags);
 	}
 
+	/** Whether token's type has been finalized */
 	public get finalized(): boolean {
 		const bitCount = (n: number) => {
 			let count = 0;
@@ -159,6 +225,12 @@ export class Token extends Extractable {
 		return bitCount(this.flags & TokenType.ANY_TYPE) === 1;
 	}
 
+	/**
+	 * Ensure that the token is of a certain type. Resolves tokens whose type was undecided
+	 * between IMPLICIT_INTEGER or STRING in from_builder factory method
+	 *
+	 * @param type - one of INTEGER or STRING
+	 */
 	public finalizeType(type: TokenType): void {
 		if (this.finalized) {
 			throw new SyntaxError("token type already finalized");
@@ -166,26 +238,35 @@ export class Token extends Extractable {
 		if (!((type === TokenType.INTEGER) || (type === TokenType.STRING))) {
 			throw new SyntaxError("invalid type argument");
 		}
-		this.flags = (this.flags & ~TokenType.ANY_TYPE) | (type & TokenType.ANY_TYPE); // Clear existing type bits, then set new ones.
+		let final_type: TokenType = type;
+		if (type === TokenType.INTEGER) {
+			final_type = TokenType.IMPLICIT_INTEGER;
+		}
+		this.flags = (this.flags & ~TokenType.ANY_TYPE) | (final_type & TokenType.ANY_TYPE);
 		// parse integer keys
 		if (this.flags & TokenType.IMPLICIT_INTEGER) {
 			this.name = Token._parseInteger(this.name, this.flags);
 		}
 	}
 
+	/** Wraps json as a dimension value */
 	public *extract(json: any, flags: ExtractableFlags = ExtractableFlags.NONE): Generator<Value> {
+		// always a dimension if called from Nesting
 		if (!(this.flags & TokenType.DIMENSION)) {
 			throw new SyntaxError("Cannot extract from a non-dimension token");
 		}
+		// ignore anonymous dimensions; use Extractable.Stack flags instead to monitor nesting
 		if ((flags & ExtractableFlags.ANONYMOUS) || !this.anonymous) {
 			yield new Value(this, json);
 		}
 	}
 }
 
-// Value class (modified to use Token)
+/** Extracted value for a dimension variable */
 export class Value {
+	/** dimension the value comes from */
 	public readonly dimension: Token;
+	/** extracted value */
 	public readonly value: any;
 
 	constructor(dimension: Token, value: any) {
@@ -193,10 +274,12 @@ export class Value {
 		this.value = value;
 	}
 
+	/** Get dimension's name*/
 	public get name(): string | number | null {
 		return this.dimension.name;
 	}
 
+	/** Whether dimension is anonymous */
 	public get anonymous(): boolean {
 		return this.dimension.anonymous;
 	}
@@ -206,6 +289,7 @@ export class Value {
 	}
 }
 
+/** Key-value lookup in the JSON structure. Used for both object and array nestings */
 export class Pair {
 	public readonly key: Token;
 	public readonly value: Extractable;
@@ -224,8 +308,11 @@ export class Pair {
 	}
 }
 
+/** A nesting of key-value pairs in the JSON structure. See ObjectNesting and ArrayNesting subclasses */
 export abstract class Nesting extends Extractable {
+	/** pairs whose key is a constant */
 	protected constant_pairs: Pair[] = [];
+	/** pairs whose key is a dimension (possibly anonymous) */
 	protected dimension_pairs: Pair[] = [];
 
 	constructor() {
@@ -267,6 +354,10 @@ export abstract class Nesting extends Extractable {
 		return `${this.constructor.name}(${this.length})`;
 	}
 
+	/**
+	 * Add a key-value pair to the nesting
+	 * @returns self, for chaining purposes
+	 */
 	public add(key: Token, value: Extractable): Nesting {
 		if (value instanceof Token && !(value.flags & TokenType.DIMENSION)) {
 			throw new SyntaxError("Leaf value must be a dimension variable");
@@ -280,16 +371,20 @@ export abstract class Nesting extends Extractable {
 		return this;
 	}
 
+	/** Indicate nesting has closed; e.g. ] or } character in JSON */
 	public close(): void {
 		if (!this.length) {
 			throw new SyntaxError("Nested structure cannot be empty");
 		}
 	}
 
+	/** Check if an object has some key */
 	public abstract has(obj: any, key: string | number): boolean;
 
+	/** Iterate key, value pairs */
 	public abstract iter(obj: any): Generator<[string | number, any]>;
 
+	/** Generator to extract dimension variables */
 	public *extract(json: any, flags: ExtractableFlags = ExtractableFlags.NONE): Generator<Value | ExtractableStack> {
 		for (const pair of this.constant_pairs) {
 			if (this.has(json, pair.key.name!)) {
@@ -298,6 +393,7 @@ export abstract class Nesting extends Extractable {
 			}
 		}
 
+		// these traverse the entire object
 		const stack = (flags & ExtractableFlags.STACK) !== 0;
 		if (this.dimension_pairs.length > 0) {
 			for (const [key, value] of this.iter(json)) {
@@ -315,12 +411,26 @@ export abstract class Nesting extends Extractable {
 		}
 	}
 
+	/**
+	 * Helper to organize extracted values into rows, where rows are implicitly defined
+	 * by the JSON's nesting structure
+	 *
+	 * @yields dicts, where keys are dimension variable names and values are extracted values
+	 * for the current row
+	 */
 	public *extractRows(json: any): Generator<{ [key: string]: any }> {
+		/**
+		 * Each entry is of the form [nesting, nested_values...]. Initial entry
+		 * represents the implicit root nesting, where only nested_values are present.
+		 */
 		const stack: (Value | undefined)[][] = [[]];
+		/** current row we're building */
 		let row: { [key: string]: any } = {};
+		/** last seen {@link Value}; None after stack push/pop */
 		let last: Value | undefined = undefined;
 
 		for (const valueOrStack of this.extract(json, ExtractableFlags.STACK | ExtractableFlags.ANONYMOUS)) {
+			// switch last seen value to be a new nesting
 			if (valueOrStack === ExtractableStack.PUSH) {
 				if (last === undefined) {
 					throw new Error("stack push should always occur after yielding a Value");
@@ -329,11 +439,14 @@ export abstract class Nesting extends Extractable {
 				stack.push([last]);
 				last = undefined;
 			} else if (valueOrStack === ExtractableStack.POP) {
+				// finalize row; clear nested values
+				// yield finalized row for only first POP seen
 				if (last !== undefined) {
 					yield { ...row };
 					last = undefined;
 				}
 
+				// clear nested values
 				const poppedStack = stack.pop();
 				if (poppedStack) {
 					for (const nested_value of poppedStack) {
@@ -344,6 +457,7 @@ export abstract class Nesting extends Extractable {
 				}
 
 			} else { // It's a Value
+				// new value; add to current stack nesting
 				last = valueOrStack;
 				stack[stack.length - 1].push(last);
 				if (!last.anonymous) {
@@ -352,12 +466,14 @@ export abstract class Nesting extends Extractable {
 			}
 		}
 
+		// pop final implicit root nesting
 		if (last !== undefined) {
 			yield { ...row };
 		}
 	}
 }
 
+/** JSON structure nesting for objects */
 export class ObjectNesting extends Nesting {
 	public has(obj: any, key: string): boolean {
 		return typeof obj === 'object' && obj !== null && obj.hasOwnProperty(key);
@@ -374,6 +490,7 @@ export class ObjectNesting extends Nesting {
 	}
 }
 
+/** JSON structure nesting for arrays */
 export class ArrayNesting extends Nesting {
 	public has(arr: any[], key: number): boolean {
 		return Array.isArray(arr) && key >= 0 && key < arr.length;
@@ -387,26 +504,42 @@ export class ArrayNesting extends Nesting {
 		}
 	}
 
+	/** Add pair where key is current array index */
 	public addImplicit(value: Extractable): ArrayNesting {
 		this.add(new Token(this.length, TokenType.IMPLICIT_INTEGER), value);
 		return this;
 	}
 }
 
-// Simple logger for now, matching Python's `log.error` output style somewhat.
 const log = {
 	error: (message: string, ...args: any[]) => {
-		// console.error(`ERROR: ${message}`, ...args); // Temporarily disabled for cleaner test output
+		let i = 0;
+		const formattedMessage = message.replace(/%[sdifjoO]/g, (match) => {
+			const arg = args.shift();
+			return String(arg);
+		});
+		console.error(formattedMessage, ...args);
 	}
 };
 
+/**
+ * Recursive parser for the custom series extractor syntax.
+ * Only the `parse` method needs to be called externally
+ */
 export class Parser {
+	/** syntax being parsed */
 	public syntax: string;
+	/** last token generated by parse_token */
 	public token: Token | null = null;
-	private consumer: Generator<string | undefined>;
+	/** generator for characters; handles whitespace, escapes, and backtracking */
+	private consumer: Generator<string>;
+	/** repeat previously seen character */
 	private repeat: boolean = false;
+	/** 1-indexed position of last read character; 0 if no characters read yet */
 	private char: number = 0;
+	/** 1-indexed position in current line of last read character; 0 if no characters read for the current line */
 	private col: number = 0;
+	/** 1-indexed line of last read character */
 	private line: number = 1;
 
 	constructor(syntax: string) {
@@ -417,37 +550,54 @@ export class Parser {
 	public parse(): Nesting {
 		try {
 			const res = this.parseRoot();
+			// we don't allow extracting a lone value currently
 			if (res instanceof Token) {
 				throw new SyntaxError("Expected value after key");
 			}
-			if (this.next() !== undefined) { // Python's next() returns None, JS generator returns undefined
+			if (this.next() !== undefined) {
 				throw new SyntaxError("Unexpected character after end of syntax");
 			}
 			return res as Nesting;
 		} catch (e: any) {
-			// Re-throw the original SyntaxError for easier debugging
 			if (e instanceof SyntaxError) {
-				// Optionally log the error details, but re-throw the original error without wrapping
-				// const before = this.syntax.substring(0, this.char - 1);
-				// let after = this.syntax.substring(this.char - 1, this.char + 20);
-				// const newlineIndex = after.indexOf('\n');
-				// if (newlineIndex !== -1) {
-				// 	after = after.substring(0, Math.max(1, newlineIndex));
-				// }
-				// log.error(
-				// 	`Invalid JSON structure series syntax: line #${this.line}, col #${this.col}, char #${this.char}\n` +
-				// 	`${before}${after}\n` +
-				// 	`${e.message}`
-				// );
-				throw e; // Re-throw the original error
+				// generate helpful error message
+				// print all text before
+				const before = this.syntax.substring(0, this.char - 1);
+				// print N characters after, stopping early at newlines or end-of-string
+				let after = this.syntax.substring(this.char - 1, this.char + 20);
+				const newlineIndex = after.indexOf('\n');
+				if (newlineIndex !== -1) {
+					after = after.substring(0, Math.max(1, newlineIndex));
+				}
+
+				let msg = e.message;
+				if (msg.length < this.col - 1) {
+					msg += " ^";
+					msg = msg.padStart(this.col, " ");
+				} else {
+					msg = "^".padStart(this.col, " ") + " " + msg;
+				}
+				log.error(
+					"Invalid JSON structure series syntax: line #%d, col #%d, char #%d\n" +
+					"%s%s\n" + // context
+					"%s", // points to where error is with error message
+					this.line, this.col, this.char, before, after, msg
+				);
 			}
-			throw e; // Re-throw other errors
+			// don't show stack trace
+			throw new SyntaxError("Invalid JSON structure series syntax: " + e.message);
 		}
 	}
 
-	private *consume(): Generator<string | undefined> {
-		let escape: boolean = false;
-		for (const c of this.syntax) {
+	/**
+	 * Generator to consume syntax characters. This is doing some extra logic to do some of the
+	 * job of a tokenizer, so is not strictly iterating over single characters. Use
+	 * :meth:`next` and :meth:`backtrack` to interact with the consumer
+	 */
+	private *consume(): Generator<string> {
+		let escape = false;
+		for (let c of this.syntax) {
+			// position for error messages
 			this.char++;
 			if (c === '\n') {
 				this.line++;
@@ -456,38 +606,45 @@ export class Parser {
 				this.col++;
 			}
 
+			// escaped characters; we leave the backslash to simplify downstream logic, where
+			// the backslash ensures the subsequent character is not interpreted as special
 			if (escape) {
-				yield '\' + c;
+				c = '\\' + c;
 				escape = false;
 			} else if (c === '\\') {
 				escape = true;
-			} else if (/\\s/.test(c)) { // c.isspace()
 				continue;
-			} else {
-				while (true) {
-					yield c;
-					if (!this.repeat) {
-						break;
-					}
-					this.repeat = false;
+			} else if (/\s/.test(c)) {
+				// ignore whitespace
+				continue;
+			}
+
+			// continually emit if they send truthy value back
+			while (true) {
+				yield c;
+				if (!this.repeat) {
+					break;
 				}
+				this.repeat = false;
 			}
 		}
 		if (escape) {
 			throw new SyntaxError("Backslash missing subsequent escaped character");
 		}
-		return undefined; // Explicitly return undefined at the end of the generator
 	}
 
-	public next(): string | undefined { // Changed to public for testing
+	/** Get next character */
+	public next(): string | undefined {
 		const result = this.consumer.next();
 		return result.value;
 	}
 
-	public backtrack(): void { // Changed to public for testing
+	/** Backtrack and repeat last character returned by :meth:`next` */
+	public backtrack(): void {
 		this.repeat = true;
 	}
 
+	/** Consume as many non-special characters as possible and add them to the token builder */
 	private parseToken(include: string | null, type: TokenType): void {
 		const builder: string[] = [];
 		if (include !== null) {
@@ -498,7 +655,7 @@ export class Parser {
 			if (c === undefined) {
 				break;
 			}
-			if (". ,:{}[]".includes(c)) { // Python: ". ,:{}[]" includes '.'
+			if (".,:{}[]".includes(c)) {
 				this.backtrack();
 				break;
 			}
@@ -509,7 +666,7 @@ export class Parser {
 
 	private parseRoot(): Extractable {
 		const c = this.next();
-		if (c === undefined || ". ,:}]”.includes(c)) {
+		if (c === undefined || '.,:}]'.includes(c)) {
 			throw new SyntaxError("Expected value");
 		}
 		if (c === '[') {
@@ -522,6 +679,7 @@ export class Parser {
 		return this.parseShortcut();
 	}
 
+	/** Parse syntax inside array definition: `[...]` */
 	private parseArray(): ArrayNesting {
 		const nesting = new ArrayNesting();
 		let state = 0;
@@ -530,7 +688,7 @@ export class Parser {
 			// 0: look for array key/idx or value
 			if (state === 0) {
 				if (c === ']') break;
-				if (c === undefined || ". ,:} ".includes(c)) {
+				if (c === undefined || '.,:}'.includes(c)) {
 					throw new SyntaxError("Expected array key or value");
 				}
 				if (c === '[') {
@@ -541,17 +699,18 @@ export class Parser {
 					state = 1;
 				} else {
 					this.parseToken(c, TokenType.ANY_TYPE);
+					// following state will finalize token's type
 					state = 2;
 				}
-
-			} else if (state === 1) { // 1: look for array separator or end of array
+			} else if (state === 1) {
+				// 1: look for array separator or end of array
 				if (c === ']') break;
 				if (c !== ',') {
 					throw new SyntaxError("Expected comma or end of array");
 				}
 				state = 0;
-
-			} else if (state === 2) { // 2: look for value pair to go with token, or interpret token as value itself
+			} else if (state === 2) {
+				// 2: look for value pair to go with token, or interpret token as value itself
 				if (c === undefined) {
 					throw new SyntaxError("Unclosed array");
 				}
@@ -559,27 +718,24 @@ export class Parser {
 					throw new SyntaxError("Unexpected closing brace inside array");
 				}
 				if (c === ']' || c === ',') {
-					if (this.token?.finalized) { // Use optional chaining
+					if (this.token!.finalized) {
 						throw new SyntaxError("Missing value after explicit integer shortcut");
 					}
-					if (this.token) {
-						this.token.finalizeType(TokenType.STRING);
-						nesting.addImplicit(this.token);
-					}
+					this.token!.finalizeType(TokenType.STRING);
+					nesting.addImplicit(this.token!);
 					if (c === ']') break;
 					state = 0;
 				} else if (c === ':') {
-					if (this.token?.finalized) {
+					if (this.token!.finalized) {
 						throw new SyntaxError("Do not use # for integer keys inside arrays");
 					}
-					if (this.token) {
-						this.token.finalizeType(TokenType.INTEGER);
-						nesting.add(this.token, this.parseRoot());
-					}
+					this.token!.finalizeType(TokenType.INTEGER);
+					nesting.add(this.token!, this.parseRoot());
 					state = 1;
-				} else { // remaining characters are one of {[.
-					if (!this.token?.finalized) {
-						this.token?.finalizeType(TokenType.STRING);
+				} else {
+					// remaining characters are one of {[.
+					if (!this.token!.finalized) {
+						this.token!.finalizeType(TokenType.STRING);
 					}
 					this.backtrack();
 					nesting.addImplicit(this.parseShortcut());
@@ -593,6 +749,7 @@ export class Parser {
 		return nesting;
 	}
 
+	/** Parse syntax inside object: `{...}` */
 	private parseObject(): ObjectNesting {
 		const nesting = new ObjectNesting();
 		let state = 0;
@@ -601,22 +758,20 @@ export class Parser {
 			// 0: look for object key
 			if (state === 0) {
 				if (c === '}') break;
-				if (c === undefined || ". ,:[]{{".includes(c)) { // Python: ". ,:[]{"
+				if (c === undefined || '.,:[]{'.includes(c)) {
 					throw new SyntaxError("Expected object key");
 				}
 				this.parseToken(c, TokenType.STRING);
 				state = 1;
-
-			} else if (state === 1) { // 1: look for colon
+			} else if (state === 1) {
+				// 1: look for colon
 				if (c !== ':') {
 					throw new SyntaxError("Expected colon");
 				}
-				if (this.token) {
-					nesting.add(this.token, this.parseRoot());
-				}
+				nesting.add(this.token!, this.parseRoot());
 				state = 2;
-
-			} else if (state === 2) { // 2: look for comma or end of object
+			} else if (state === 2) {
+				// 2: look for comma or end of object
 				if (c === '}') break;
 				if (c !== ',') {
 					throw new SyntaxError("Expected comma or end of object");
@@ -630,17 +785,20 @@ export class Parser {
 		return nesting;
 	}
 
+	/**
+	 * Parse syntax for shortcut array or object definition: `a.b.c`. Expects a token to have
+	 * been previously parsed, and its type finalized to be one of STRING or EXPLICIT_INTEGER
+	 */
 	private parseShortcut(): Extractable {
-		// Expects a token to have been previously parsed, and its type finalized to be one of STRING or EXPLICIT_INTEGER
-		const isArray = (this.token!.flags & TokenType.EXPLICIT_INTEGER) !== 0; // ! asserts token is not null
+		const isArray = (this.token!.flags & TokenType.EXPLICIT_INTEGER) !== 0;
 		const c = this.next();
-
-		if (c === undefined || ",:}]".includes(c)) {
+		// no well defined closing character for shortcut syntax; parent parser will decide what to do
+		if (c === undefined || ',:}]'.includes(c)) {
 			if (isArray) {
 				throw new SyntaxError("Missing value after explicit integer shortcut");
 			}
 			this.backtrack();
-			return this.token!; // ! asserts token is not null
+			return this.token!;
 		}
 
 		const nesting = isArray ? new ArrayNesting() : new ObjectNesting();
@@ -648,15 +806,20 @@ export class Parser {
 			nesting.add(this.token!, this.parseObject());
 		} else if (c === '[') {
 			nesting.add(this.token!, this.parseArray());
-		} else { // remaining character is '.'
+		} else if (c === '.') {
+			// remaining character is '.'
 			const key = this.token!;
+			// parse value token
 			this.parseToken(null, TokenType.STRING | TokenType.EXPLICIT_INTEGER);
 			nesting.add(key, this.parseShortcut());
+		} else {
+			throw new SyntaxError(`Unexpected character ${c}`);
 		}
 		return nesting;
 	}
 }
 
+/** Parse series extraction syntax */
 export function parseSeriesSyntax(syntax: string): Nesting {
 	return new Parser(syntax).parse();
 }
