@@ -6,4 +6,11 @@ module.exports = {
 	transform: {
 		'^.+\.ts?$': 'ts-jest',
 	},
+	collectCoverage: true,
+	collectCoverageFrom: [
+		'src/**/*.ts',
+		'!src/**/*.d.ts',
+	],
+	coverageDirectory: 'coverage',
+	coverageReporters: ['text', 'lcov', 'html'],
 };
