@@ -1,5 +1,5 @@
 /**
- * Module for extracting data series from JSON
+ * Module for extracting data series from nested objects and arrays
  *
  * @remarks
  * TODO:
@@ -11,6 +11,9 @@
  *   alternative would be to not include those in the syntax, but in the config.yml instead:
  *   series.filter: dict[str,list[str]]
  * - map token -> series id + dimension index
+ * - implement the *reverse* operation, taking a generator of extracted values and building a nested
+ *   json/array object using the same syntax; abstracting Nesting.extractRows to handle any output
+ *   format, not just row-wise
  */
 /** Controls values generated during extraction */
 export enum ExtractableFlags {
@@ -40,16 +43,75 @@ export class SyntaxError extends Error {
 	}
 }
 
+/**
+ * Enhanced syntax error with position information and context
+ */
+export class SeriesSyntaxError extends SyntaxError {
+	/** 1-indexed line number where error occurred */
+	public readonly line: number;
+	/** 1-indexed column number where error occurred */
+	public readonly col: number;
+	/** 1-indexed character position where error occurred */
+	public readonly char: number;
+	/** The original syntax string being parsed */
+	public readonly syntaxInput: string;
+	/** Formatted context showing the error location */
+	public readonly context: string;
+	/** The original error message without formatting */
+	public readonly originalMessage: string;
+
+	constructor(
+		message: string,
+		line: number,
+		col: number,
+		char: number,
+		syntaxInput: string
+	) {
+		// Generate context
+		const before = syntaxInput.substring(0, char - 1);
+		let after = syntaxInput.substring(char - 1, char + 20);
+		const newlineIndex = after.indexOf('\n');
+		if (newlineIndex !== -1) {
+			after = after.substring(0, Math.max(1, newlineIndex));
+		}
+
+		// Format the pointer line
+		let pointer = message;
+		if (pointer.length < col - 1) {
+			pointer += " ^";
+			pointer = pointer.padStart(col, " ");
+		} else {
+			pointer = "^".padStart(col, " ") + " " + pointer;
+		}
+
+		const context = `${before}${after}\n${pointer}`;
+
+		// Create the full formatted message
+		const fullMessage =
+			`Invalid series syntax: line #${line}, col #${col}, char #${char}\n` +
+			context;
+
+		super(fullMessage);
+		this.name = "SeriesSyntaxError";
+		this.line = line;
+		this.col = col;
+		this.char = char;
+		this.syntaxInput = syntaxInput;
+		this.context = context;
+		this.originalMessage = message;
+	}
+}
+
 /** A class which can extract values */
 export abstract class Extractable {
 	/**
-	 * Extracts series values from JSON
+	 * Extracts series values from nested data
 	 *
-	 * @param json - json value to extract from
+	 * @param data - data value to extract from
 	 * @param flags - also generate {@link ExtractableStack} flags to indicate entering/exiting a nesting
 	 * @yields extracted values
 	 */
-	public abstract extract(json: any, flags?: ExtractableFlags): Generator<Value | ExtractableStack>;
+	public abstract extract(data: any, flags?: ExtractableFlags): Generator<Value | ExtractableStack>;
 	public equals(other: any): boolean {
 		throw new Error("Method 'equals' must be implemented by subclasses.");
 	}
@@ -75,7 +137,7 @@ export enum TokenType {
 }
 
 /**
- * Token holds a key or value in the JSON structure. It can be an integer key for arrays, or
+ * Token holds a key or value in the data structure. It can be an integer key for arrays, or
  * string for objects. The token may be a dimension variable. Values are always dimension
  * variables
  */
@@ -249,15 +311,15 @@ export class Token extends Extractable {
 		}
 	}
 
-	/** Wraps json as a dimension value */
-	public *extract(json: any, flags: ExtractableFlags = ExtractableFlags.NONE): Generator<Value> {
+	/** Wraps data as a dimension value */
+	public *extract(data: any, flags: ExtractableFlags = ExtractableFlags.NONE): Generator<Value> {
 		// always a dimension if called from Nesting
 		if (!(this.flags & TokenType.DIMENSION)) {
 			throw new SyntaxError("Cannot extract from a non-dimension token");
 		}
 		// ignore anonymous dimensions; use Extractable.Stack flags instead to monitor nesting
 		if ((flags & ExtractableFlags.ANONYMOUS) || !this.anonymous) {
-			yield new Value(this, json);
+			yield new Value(this, data);
 		}
 	}
 }
@@ -289,7 +351,7 @@ export class Value {
 	}
 }
 
-/** Key-value lookup in the JSON structure. Used for both object and array nestings */
+/** Key-value lookup in the data structure. Used for both object and array nestings */
 export class Pair {
 	public readonly key: Token;
 	public readonly value: Extractable;
@@ -308,7 +370,7 @@ export class Pair {
 	}
 }
 
-/** A nesting of key-value pairs in the JSON structure. See ObjectNesting and ArrayNesting subclasses */
+/** A nesting of key-value pairs in the data structure. See ObjectNesting and ArrayNesting subclasses */
 export abstract class Nesting extends Extractable {
 	/** pairs whose key is a constant */
 	protected constant_pairs: Pair[] = [];
@@ -371,24 +433,24 @@ export abstract class Nesting extends Extractable {
 		return this;
 	}
 
-	/** Indicate nesting has closed; e.g. ] or } character in JSON */
+	/** Indicate nesting has closed; e.g. ] or } character */
 	public close(): void {
 		if (!this.length) {
 			throw new SyntaxError("Nested structure cannot be empty");
 		}
 	}
 
-	/** Check if an object has some key */
-	public abstract has(obj: any, key: string | number): boolean;
+	/** Check if data has some key */
+	public abstract has(data: any, key: string | number): boolean;
 
 	/** Iterate key, value pairs */
-	public abstract iter(obj: any): Generator<[string | number, any]>;
+	public abstract iter(data: any): Generator<[string | number, any]>;
 
 	/** Generator to extract dimension variables */
-	public *extract(json: any, flags: ExtractableFlags = ExtractableFlags.NONE): Generator<Value | ExtractableStack> {
+	public *extract(data: any, flags: ExtractableFlags = ExtractableFlags.NONE): Generator<Value | ExtractableStack> {
 		for (const pair of this.constant_pairs) {
-			if (this.has(json, pair.key.name!)) {
-				const child = json[pair.key.name!];
+			if (this.has(data, pair.key.name!)) {
+				const child = data[pair.key.name!];
 				yield* pair.value.extract(child);
 			}
 		}
@@ -396,7 +458,7 @@ export abstract class Nesting extends Extractable {
 		// these traverse the entire object
 		const stack = (flags & ExtractableFlags.STACK) !== 0;
 		if (this.dimension_pairs.length > 0) {
-			for (const [key, value] of this.iter(json)) {
+			for (const [key, value] of this.iter(data)) {
 				for (const pair of this.dimension_pairs) {
 					yield* pair.key.extract(key, flags);
 					if (stack) {
@@ -413,12 +475,12 @@ export abstract class Nesting extends Extractable {
 
 	/**
 	 * Helper to organize extracted values into rows, where rows are implicitly defined
-	 * by the JSON's nesting structure
+	 * by the data's nesting structure
 	 *
 	 * @yields dicts, where keys are dimension variable names and values are extracted values
 	 * for the current row
 	 */
-	public *extractRows(json: any): Generator<{ [key: string]: any }> {
+	public *extractRows(data: any): Generator<{ [key: string]: any }> {
 		/**
 		 * Each entry is of the form [nesting, nested_values...]. Initial entry
 		 * represents the implicit root nesting, where only nested_values are present.
@@ -429,7 +491,7 @@ export abstract class Nesting extends Extractable {
 		/** last seen {@link Value}; None after stack push/pop */
 		let last: Value | undefined = undefined;
 
-		for (const valueOrStack of this.extract(json, ExtractableFlags.STACK | ExtractableFlags.ANONYMOUS)) {
+		for (const valueOrStack of this.extract(data, ExtractableFlags.STACK | ExtractableFlags.ANONYMOUS)) {
 			// switch last seen value to be a new nesting
 			if (valueOrStack === ExtractableStack.PUSH) {
 				if (last === undefined) {
@@ -473,7 +535,7 @@ export abstract class Nesting extends Extractable {
 	}
 }
 
-/** JSON structure nesting for objects */
+/** Data structure nesting for objects */
 export class ObjectNesting extends Nesting {
 	public has(obj: any, key: string): boolean {
 		return typeof obj === 'object' && obj !== null && obj.hasOwnProperty(key);
@@ -490,7 +552,7 @@ export class ObjectNesting extends Nesting {
 	}
 }
 
-/** JSON structure nesting for arrays */
+/** Data structure nesting for arrays */
 export class ArrayNesting extends Nesting {
 	public has(arr: any[], key: number): boolean {
 		return Array.isArray(arr) && key >= 0 && key < arr.length;
@@ -510,17 +572,6 @@ export class ArrayNesting extends Nesting {
 		return this;
 	}
 }
-
-const log = {
-	error: (message: string, ...args: any[]) => {
-		let i = 0;
-		const formattedMessage = message.replace(/%[sdifjoO]/g, (match) => {
-			const arg = args.shift();
-			return String(arg);
-		});
-		console.error(formattedMessage, ...args);
-	}
-};
 
 /**
  * Recursive parser for the custom series extractor syntax.
@@ -560,32 +611,16 @@ export class Parser {
 			return res as Nesting;
 		} catch (e: any) {
 			if (e instanceof SyntaxError) {
-				// generate helpful error message
-				// print all text before
-				const before = this.syntax.substring(0, this.char - 1);
-				// print N characters after, stopping early at newlines or end-of-string
-				let after = this.syntax.substring(this.char - 1, this.char + 20);
-				const newlineIndex = after.indexOf('\n');
-				if (newlineIndex !== -1) {
-					after = after.substring(0, Math.max(1, newlineIndex));
-				}
-
-				let msg = e.message;
-				if (msg.length < this.col - 1) {
-					msg += " ^";
-					msg = msg.padStart(this.col, " ");
-				} else {
-					msg = "^".padStart(this.col, " ") + " " + msg;
-				}
-				log.error(
-					"Invalid JSON structure series syntax: line #%d, col #%d, char #%d\n" +
-					"%s%s\n" + // context
-					"%s", // points to where error is with error message
-					this.line, this.col, this.char, before, after, msg
+				// Wrap in SeriesSyntaxError with position and context
+				throw new SeriesSyntaxError(
+					e.message,
+					this.line,
+					this.col,
+					this.char,
+					this.syntax
 				);
 			}
-			// don't show stack trace
-			throw new SyntaxError("Invalid JSON structure series syntax: " + e.message);
+			throw e; // Re-throw other errors
 		}
 	}
 
@@ -820,6 +855,6 @@ export class Parser {
 }
 
 /** Parse series extraction syntax */
-export function parseSeriesSyntax(syntax: string): Nesting {
+export function seriesExtractor(syntax: string): Nesting {
 	return new Parser(syntax).parse();
 }

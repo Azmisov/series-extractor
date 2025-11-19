@@ -4,8 +4,9 @@ import {
 	TokenType,
 	Token,
 	Parser,
-	parseSeriesSyntax,
+	seriesExtractor,
 	SyntaxError,
+	SeriesSyntaxError,
 	Value,
 	Pair
 } from '../src/index';
@@ -13,8 +14,8 @@ import {
 describe('Parser', () => {
 
 	const assertError = (syntax: string, err: string) => {
-		expect(() => parseSeriesSyntax(syntax)).toThrow(SyntaxError);
-		expect(() => parseSeriesSyntax(syntax)).toThrow(new RegExp(err));
+		expect(() => seriesExtractor(syntax)).toThrow(SeriesSyntaxError);
+		expect(() => seriesExtractor(syntax)).toThrow(new RegExp(err));
 	};
 
 		it('should consume characters as expected', () => {
@@ -34,7 +35,7 @@ describe('Parser', () => {
 			expect(() => p2.next()).toThrow(/missing subsequent escaped character/);
 		});
 	it('should parse syntax 1 correctly', () => {
-		const res = parseSeriesSyntax("a.b.$c");
+		const res = seriesExtractor("a.b.$c");
 		const exp = new ObjectNesting().add(
 			new Token("a", TokenType.STRING),
 			new ObjectNesting().add(
@@ -46,7 +47,7 @@ describe('Parser', () => {
 	});
 
 	it('should parse syntax 2 correctly', () => {
-		const res = parseSeriesSyntax("[#3.$a, 3:$a, #$3.$a, 3.$a, $3.$a, $3:$a]");
+		const res = seriesExtractor("[#3.$a, 3:$a, #$3.$a, 3.$a, $3.$a, $3:$a]");
 		const a = new Token("a", TokenType.STRING | TokenType.DIMENSION);
 		const exp = new ArrayNesting()
 			.add(
@@ -75,7 +76,7 @@ describe('Parser', () => {
 	});
 
 	it('should parse syntax 3 correctly', () => {
-		const res = parseSeriesSyntax("#$5.#5.5.$5");
+		const res = seriesExtractor("#$5.#5.5.$5");
 		const exp = new ArrayNesting().add(
 			new Token("5", TokenType.DIMENSION | TokenType.EXPLICIT_INTEGER),
 			new ArrayNesting().add(
@@ -90,7 +91,7 @@ describe('Parser', () => {
 	});
 
 	it('should parse syntax 4 correctly', () => {
-		const res = parseSeriesSyntax("a.b{$c:[6:$d], e:\\#f.$g}");
+		const res = seriesExtractor("a.b{$c:[6:$d], e:\\#f.$g}");
 		const exp = new ObjectNesting().add(
 			new Token("a", TokenType.STRING),
 			new ObjectNesting().add(
@@ -115,7 +116,7 @@ describe('Parser', () => {
 	});
 
 	it('should parse syntax 5 correctly', () => {
-		const res = parseSeriesSyntax("[[$a],{b:$c}]");
+		const res = seriesExtractor("[[$a],{b:$c}]");
 		const exp = new ArrayNesting().add(
 			new Token(0, TokenType.IMPLICIT_INTEGER),
 			new ArrayNesting().add(
@@ -143,7 +144,7 @@ describe('Parser', () => {
 	it('should extract rows correctly - example 1', () => {
 		const json = [{ 'a': [0, 1], 'b': [2] }, { 'c': [4, 5, 6] }];
 		const syntax = "#$.$x.#$.$y";
-		const nesting = parseSeriesSyntax(syntax);
+		const nesting = seriesExtractor(syntax);
 		const data = Array.from(nesting.extractRows(json));
 		const expected = [
 			{ 'x': 'a', 'y': 0 },
@@ -159,7 +160,7 @@ describe('Parser', () => {
 	it('should extract rows correctly - example 2', () => {
 		const json = { "a": 3, "b": 4, "c": 5 };
 		const syntax = "{a:$x, b:$y, c:$z}";
-		const nesting = parseSeriesSyntax(syntax);
+		const nesting = seriesExtractor(syntax);
 		const data = Array.from(nesting.extractRows(json));
 		const expected = [
 			{ 'x': 3, 'y': 4, 'z': 5 },
@@ -171,7 +172,7 @@ describe('Parser', () => {
 	it('should handle anonymous dimension variables', () => {
 		const json = { 'a': 1, 'b': 2, 'c': 3 };
 		const syntax = "{$:$val}";
-		const nesting = parseSeriesSyntax(syntax);
+		const nesting = seriesExtractor(syntax);
 		const data = Array.from(nesting.extractRows(json));
 		expect(data).toEqual([
 			{ 'val': 1 },
@@ -184,7 +185,7 @@ describe('Parser', () => {
 	it('should parse shortcut with anonymous dimension', () => {
 		const json = { 'a': { 'x': 1 }, 'b': { 'x': 2 } };
 		const syntax = "{$:{x:$val}}";
-		const nesting = parseSeriesSyntax(syntax);
+		const nesting = seriesExtractor(syntax);
 		const data = Array.from(nesting.extractRows(json));
 		expect(data).toEqual([
 			{ 'val': 1 },
@@ -196,7 +197,7 @@ describe('Parser', () => {
 	it('should handle escaped special characters', () => {
 		const json = { 'a.b': { 'c': 10 } };
 		const syntax = "a\\.b{c:$val}";
-		const nesting = parseSeriesSyntax(syntax);
+		const nesting = seriesExtractor(syntax);
 		const data = Array.from(nesting.extractRows(json));
 		expect(data).toEqual([{ 'val': 10 }]);
 	});
@@ -205,7 +206,7 @@ describe('Parser', () => {
 	it('should handle sparse array definitions', () => {
 		const json = ['x', 'y', 'z', 'w', 'v'];
 		const syntax = "[4:$val, $other]";
-		const nesting = parseSeriesSyntax(syntax);
+		const nesting = seriesExtractor(syntax);
 		const data = Array.from(nesting.extractRows(json));
 		// Index 0 is for implicit (second element in syntax), index 4 is explicit
 		expect(data).toEqual([
@@ -272,7 +273,7 @@ describe('Parser', () => {
 	it('should handle extraction with null values', () => {
 		const json = { 'a': null };
 		const syntax = "a.$val";
-		const nesting = parseSeriesSyntax(syntax);
+		const nesting = seriesExtractor(syntax);
 		const data = Array.from(nesting.extractRows(json));
 		expect(data).toEqual([{ 'val': null }]);
 	});
@@ -306,7 +307,7 @@ describe('Parser', () => {
 	it('should skip missing keys during extraction', () => {
 		const json = { 'a': 1 };
 		const syntax = "{a:$x, b:$y}";
-		const nesting = parseSeriesSyntax(syntax);
+		const nesting = seriesExtractor(syntax);
 		const data = Array.from(nesting.extractRows(json));
 		expect(data).toEqual([{ 'x': 1 }]);  // b is missing, so y is not included
 	});
@@ -375,11 +376,57 @@ describe('Parser', () => {
 	it('should parse array shortcut with explicit integer', () => {
 		const json = [[1, 2], [3, 4]];
 		const syntax = "#0[$val]";
-		const nesting = parseSeriesSyntax(syntax);
+		const nesting = seriesExtractor(syntax);
 		const data = Array.from(nesting.extractRows(json));
 		// Extracts from json[0], which is [1, 2]
 		expect(data).toEqual([
 			{ 'val': 1 }
 		]);
+	});
+
+	// Test SeriesSyntaxError structure
+	it('should provide structured error information', () => {
+		const syntax = "a.b.$c]";
+		try {
+			seriesExtractor(syntax);
+			fail('Should have thrown an error');
+		} catch (error) {
+			expect(error).toBeInstanceOf(SeriesSyntaxError);
+			if (error instanceof SeriesSyntaxError) {
+				// Check structured properties
+				expect(error.line).toBe(1);
+				expect(error.col).toBe(7);
+				expect(error.char).toBe(7);
+				expect(error.syntaxInput).toBe(syntax);
+				expect(error.originalMessage).toBe("Unexpected character after end of syntax");
+
+				// Check that context is formatted
+				expect(error.context).toContain('a.b.$c]');
+				expect(error.context).toContain('^');
+
+				// Check that full message includes position info
+				expect(error.message).toContain('line #1');
+				expect(error.message).toContain('col #7');
+				expect(error.message).toContain('char #7');
+				expect(error.message).toContain('a.b.$c]');
+			}
+		}
+	});
+
+	// Test SeriesSyntaxError formatting
+	it('should format error message nicely', () => {
+		const syntax = "[#2:";
+		try {
+			seriesExtractor(syntax);
+			fail('Should have thrown an error');
+		} catch (error) {
+			expect(error).toBeInstanceOf(SeriesSyntaxError);
+			if (error instanceof SeriesSyntaxError) {
+				// The message should be human-readable
+				expect(error.message).toContain('Invalid series syntax');
+				expect(error.message).toContain('[#2:');
+				expect(error.originalMessage).toContain('Do not use # for integer keys inside arrays');
+			}
+		}
 	});
 });

@@ -1,7 +1,7 @@
 {
-	"name": "json-series-extractor",
+	"name": "series-extractor",
 	"version": "1.0.0",
-	"description": "A TypeScript library for extracting data series from JSON using a custom syntax.",
+	"description": "A TypeScript library for extracting data series from nested objects and arrays using a custom syntax.",
 	"main": "dist/index.js",
 	"types": "dist/index.d.ts",
 	"scripts": {
@@ -9,9 +9,12 @@
 		"test": "jest"
 	},
 	"keywords": [
-		"json",
 		"series",
 		"extractor",
+		"data",
+		"nested",
+		"objects",
+		"arrays",
 		"typescript"
 	],
 	"author": "Isaac",
