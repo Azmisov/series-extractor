@@ -1,0 +1,25 @@
+{
+	"name": "json-series-extractor",
+	"version": "1.0.0",
+	"description": "A TypeScript library for extracting data series from JSON using a custom syntax.",
+	"main": "dist/index.js",
+	"types": "dist/index.d.ts",
+	"scripts": {
+		"build": "tsc",
+		"test": "jest"
+	},
+	"keywords": [
+		"json",
+		"series",
+		"extractor",
+		"typescript"
+	],
+	"author": "Isaac",
+	"license": "MIT",
+	"devDependencies": {
+		"typescript": "^5.0.0",
+		"jest": "^29.0.0",
+		"@types/jest": "^29.0.0",
+		"ts-jest": "^29.0.0"
+	}
+}
