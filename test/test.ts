@@ -5,7 +5,6 @@ import {
 	Token,
 	Parser,
 	seriesExtractor,
-	SyntaxError,
 	SeriesSyntaxError,
 	Value,
 	Pair
@@ -30,7 +29,7 @@ describe('Parser', () => {
 			expect(p.next()).toBeUndefined();
 			p.backtrack();
 			expect(p.next()).toBeUndefined();
-	
+
 			const p2 = new Parser("\\");
 			expect(() => p2.next()).toThrow(/missing subsequent escaped character/);
 		});
@@ -428,5 +427,74 @@ describe('Parser', () => {
 				expect(error.originalMessage).toContain('Do not use # for integer keys inside arrays');
 			}
 		}
+	});
+
+	// Test nested object with double nested arrays
+	it('should handle nested object with double nested arrays', () => {
+		const data = {
+			outer: {
+				"key-A": { inner: [[1, 2], [3]] },
+				"key-B": { inner: [[4]] }
+			}
+		};
+
+		const extractor = seriesExtractor(`
+			outer {
+				$key: inner [$: [$: $val]]
+			}
+		`);
+
+		const result = Array.from(extractor.extractRows(data));
+
+		// Should extract all values from both keys
+		expect(result).toEqual([
+			{ key: 'key-A', val: 1 },
+			{ key: 'key-A', val: 2 },
+			{ key: 'key-A', val: 3 },
+			{ key: 'key-B', val: 4 }
+		]);
+	});
+
+	// Test README example - validates the documentation example works correctly
+	it('should extract data correctly for README example', () => {
+		const sensorData = {
+			buildings: {
+				"building-A": {
+					floors: [
+						[{ temp: 68, humidity: 45 }, { temp: 70, humidity: 48 }],
+						[{ temp: 72, humidity: 50 }]
+					],
+					roof: { temp: 90, humidity: 55 }
+				},
+				"building-B": {
+					floors: [[{ temp: 69, humidity: 46 }]],
+					roof: { temp: 85, humidity: 52 }
+				}
+			}
+		};
+
+		const extractor = seriesExtractor(`
+			buildings.$building {
+				floors: #$floor.#$ {
+					temp: $temp,
+					humidity: $humidity
+				},
+				roof: {
+					temp: $temp,
+					humidity: $humidity
+				}
+			}
+		`);
+
+		const data = Array.from(extractor.extractRows(sensorData));
+
+		expect(data).toEqual([
+			{ building: 'building-A', floor: 0, temp: 68, humidity: 45 },
+			{ building: 'building-A', floor: 0, temp: 70, humidity: 48 },
+			{ building: 'building-A', floor: 1, temp: 72, humidity: 50 },
+			{ building: 'building-A', temp: 90, humidity: 55 },
+			{ building: 'building-B', floor: 0, temp: 69, humidity: 46 },
+			{ building: 'building-B', temp: 85, humidity: 52 }
+		]);
 	});
 });

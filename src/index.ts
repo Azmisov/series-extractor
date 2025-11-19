@@ -451,7 +451,7 @@ export abstract class Nesting extends Extractable {
 		for (const pair of this.constant_pairs) {
 			if (this.has(data, pair.key.name!)) {
 				const child = data[pair.key.name!];
-				yield* pair.value.extract(child);
+				yield* pair.value.extract(child, flags);
 			}
 		}
 
