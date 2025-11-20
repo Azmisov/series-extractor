@@ -3,6 +3,9 @@
  *
  * @remarks
  * TODO:
+ * - row extractor needs rethinking; it is too ambiguous what constitutes a "row";
+ *   {a: b.c.$x, b: c{d:$y, $e:$f}, c: x.$z} is a great example to demonstrate this
+ * - have a ? prefix indicate a fixed varaible, which could be an alternative syntax to $var=value
  * - parser should validate that a variable is not nested within itself
  * - Could add feature to filter a dimension variable; e.g. $var in [whitelist of constants];
  *   syntax might be $var=value; maybe would only support string values to start; for multiple
@@ -14,6 +17,7 @@
  * - implement the *reverse* operation, taking a generator of extracted values and building a nested
  *   json/array object using the same syntax; abstracting Nesting.extractRows to handle any output
  *   format, not just row-wise
+ * - simplify syntax: {$key: $} -> {$key} ?
  */
 /** Controls values generated during extraction */
 export enum ExtractableFlags {

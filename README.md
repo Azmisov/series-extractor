@@ -19,38 +19,47 @@ need to be extracted. The syntax essentially outlines the object/array structure
 which parts to be extracted. You only define the structure for the portions you want to extract data
 from.
 
-**To specify the structure:**
+### To specify the structure
 
 -   `{key:value, ...}`: Define an object
 -   `[value, key:value, ...]`: Define an array. The optional `key` is used to sparsely define the
     array structure. If omitted, it will use the value's index/position. For example: `[4:a, b]`,
-    will be interpreted as `[2:b, 4:a]`
--   Values can be a nested definition, but keys cannot; e.g. `{a:{b:[c,d]}}`.
--   `key.value`: Shortcut for an object with only one relevant key. Omit the `.` when nesting,
+    will be interpreted as `[4:a, 1:b]`
+-   Only values can be a nested definition, not keys; e.g. `{a:{b:[c,d]}}`. This means `Map` objects
+    are not supported currently.
+
+*Shorthand:*
+
+-   `key.value`: Define an object with only one relevant key. Omit the `.` when nesting,
     except when the nesting is itself a shortcut; e.g. `key{key:value}` or `key.key.value`.
--   `#key.value`: Shortcut for an array with only one relevant index. The `#` prefix indicates
+-   `#key.value`: Define an array with only one relevant index. The `#` prefix is needed to indicate
     `key` is an an index into an array
 
-**To label parts of the structure to be extracted:**
+### To label parts of the structure to be extracted
 
 -   Prefix keys or values with a `$` to mark them as dimension variables in the series. For example:
     `[$count]` will save the array's first value to a dimension named `count`.
--   Leaf values must
-    *always* be dimension variables. For example: `a.b{c:[$d,$e],f:$g}`; note the leaves `d`, `e`, and
-    `g` are all variables.
--   Use a single `$` character for an anonymous dimension. This essentially acts as a wildcard. For
-    example: `{$: $value}` or `$.$value` will merge all object values (`$value`) into a single 1D
-    series.
+-   Leaf values must *always* be dimension variables. For example: `a.b{c:[$d,$e],f:$g}`; note the
+    leaves `d`, `e`, and `g` are all variables.
 -   The `$` comes after a `#`, e.g. `#$var.$val` is equivalent to `[$var:$val]`
 
-**Smaller syntactic details to be aware of:**
+*Anonymous variables:*
+
+Use a single `$` character for an anonymous variable. When extracting data as *rows* (see below),
+anonymous variables will still be iterated, but the anonymous variable itself is omitted from the
+ouput. Examples:
+
+- `{$key: $}`: extract all keys, but ignore their value
+- `[$: $val]`: extract all values, but ignore their index in the array
+
+### Smaller syntactic details to be aware of
 
 -   Whitespace is ignored. Insert whitespace anywhere to help with readability
 -   You'll need to escape characters like `.`, `{`, whitespace, etc with a backslash to treat them
     literally. Typically these characters are not used as object keys, so you should rarely need to
     escape.
 
-**Common pitfalls:**
+### Common pitfalls
 
 -   **Array iteration**: `[{...}]` accesses only index 0. To iterate through all elements, use a
     dimension variable for the key: `[$idx: {...}]` or anonymous `[$: {...}]`
@@ -59,8 +68,7 @@ from.
 
 ## Basic Usage
 
-Extract data as rows. Ancestor and sibling variables are collected into a single row and yielded
-together:
+Extract data as rows. This uses a heuristic to try and flatten the structure into rows.
 
 ```javascript
 import { seriesExtractor } from 'series-extractor';
@@ -71,9 +79,37 @@ for (const row of extractor.extractRows(data))
     console.log(row);
 ```
 
+### Heuristic details
+
+Extraction is a depth-first traversal: first constant keys are traversed, in the order defined in
+the syntax; second variable dimension keys are traversed in object/array order. To organize this
+into rows, we must make some assumptions about what constitutes a *row*. We assume that:
+
+- Variable dimension *keys* indicate rows of data. A row is generated for each key. This fits most
+  data because typically rows are not keyed explicitly, but instead placed in an array or object
+  indexed by unknown primary key.
+- Nested data indicates data has been grouped by some primary key. Variable dimension keys are
+  broadcast among nested rows.
+- Constant keys indicate secondary grouping keys for any subsequent rows. These are broadcast among
+  rows from any *following sibling*. Be careful to always define these secondary grouping keys
+  before the rows you want to broadcast to. For example:
+  - `{$: $row, b: $group}` or `{b: $group, $: $row}`: `$group` is included with each `$row`, because
+    dimension variables always follow constant keys when traversing. *(Putting constants before
+    variable keys in the syntax is recommended for clarity)*
+  - `{a: $.$row, b: $group}`: `$group` is *not* included with each `$row`, but instead extracted
+    separately. Both `a` and `b` are constant keys, so are traversed in syntax order. Since the rows
+    *precede* the group constant instead of *follow*, they are not included. To be included, `b`
+    most be rearranged to come first.
+
+This heuristic is sensible for most data, but for complex structures it may not be what you want.
+This may be improved in future versions, but for now if you wish more control you'll need to
+manually build the rows; see **Advanced Usage**.
+
 ## Advanced Usage
 
-Extract individual values, optionally with traversal information:
+Extract individual values, optionally with traversal information. This is a depth-first traversal:
+first constant keys are traversed, in the order defined in the syntax; second variable dimension
+keys are traversed in object/array order.
 
 ```javascript
 import { seriesExtractor, ExtractableFlags, ExtractableStack } from 'series-extractor';
