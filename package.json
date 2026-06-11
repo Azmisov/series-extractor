@@ -4,6 +4,10 @@
 	"description": "A TypeScript library for extracting data series from nested objects and arrays using a custom syntax.",
 	"main": "dist/index.js",
 	"types": "dist/index.d.ts",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Azmisov/series-extractor.git"
+	},
 	"scripts": {
 		"build": "tsc",
 		"test": "jest"
