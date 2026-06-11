@@ -11,17 +11,26 @@ on:
 jobs:
   test-and-publish:
     runs-on: ubuntu-latest
+    permissions:
+      # Required for OIDC Trusted Publishing to npm (no NPM_TOKEN needed)
+      id-token: write
+      contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 20
+          registry-url: 'https://registry.npmjs.org'
 
       - name: Install dependencies
         run: npm i
+
+      # OIDC Trusted Publishing requires a recent npm CLI
+      - name: Update npm
+        run: npm install -g npm@latest
 
       - name: Run tests
         run: npm test
@@ -30,6 +39,4 @@ jobs:
         run: npm run build
 
       - name: Publish to npm
-        uses: JS-DevTools/npm-publish@v1
-        with:
-          token: ${{ secrets.NPM_TOKEN }}
+        run: npm publish
