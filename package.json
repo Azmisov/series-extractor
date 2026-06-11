@@ -1,6 +1,6 @@
 {
 	"name": "series-extractor",
-	"version": "1.0.0",
+	"version": "1.0.1",
 	"description": "A TypeScript library for extracting data series from nested objects and arrays using a custom syntax.",
 	"main": "dist/index.js",
 	"types": "dist/index.d.ts",
